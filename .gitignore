@@ -1,0 +1,16 @@
+# Bases de dados (baixar localmente via UCI)
+*.csv
+*.csv.gz
+*.gz
+
+# Executaveis compilados (Windows e Linux)
+*.exe
+*.out
+kmeans_seq
+kmeans_omp
+kmeans_cuda
+
+# Arquivos temporarios de compilacao e perfilamento
+*.o
+*.nsys-rep
+*.sqlite
