@@ -3,7 +3,7 @@
 Implementação do algoritmo de clusterização **K-Means** em linguagem **C**, desenvolvido para a disciplina de **Computação Paralela** (PUC Minas — 2026/2). O projeto compara o desempenho e a escalabilidade de três versões sobre uma base de dados real:
 
 1. **Sequencial (CPU):** linha de base (*baseline*) implementada em `kmeans_seq.c`.
-2. **Paralela em CPU (OpenMP):** paralelização multicore avaliada com 1, 2, 4, 8, 16 e 32 threads *(em desenvolvimento)*.
+2. **Paralela em CPU (OpenMP):** paralelização multicore implementada em `kmeans_omp.c`, avaliada com 1, 2, 4, 8, 16 e 32 threads.
 3. **Paralela em GPU (CUDA):** aceleração em placa de vídeo *(em desenvolvimento)*.
 
 ---
@@ -18,10 +18,13 @@ O ciclo iterativo segue quatro etapas:
 3. **Atualização (*Update*):** recalcula a posição de cada centroide como a média dos pontos pertencentes ao seu cluster.
 4. **Convergência:** repete os passos 2 e 3 até que nenhum ponto mude de cluster ou até atingir o limite máximo de iterações.
 
-### Otimizações e Preparação para Paralelização
+### Otimizações e Estratégia de Paralelização
 * **Memória contígua em vetores 1D (*row-major*):** os pontos ($N \times D$) e centroides ($K \times D$) são armazenados em blocos contínuos na RAM, acessados via `i * n_dimensoes + j`. Isso melhora a localidade de cache na CPU e permite cópias diretas via `cudaMemcpy` na GPU.
 * **Distância Euclidiana ao quadrado:** elimina chamadas a `sqrt()` e `pow()`, preservando exatamente o mesmo centroide mais próximo com menor custo computacional.
-* **Medição de tempo real (*wall-clock*):** usa `timespec_get()` (padrão C11) em vez de `clock()`, separando o tempo de leitura de disco (I/O) do tempo efetivo de processamento do K-Means.
+* **Medição de tempo real (*wall-clock*):** utiliza `timespec_get()` (C11) na versão sequencial e `omp_get_wtime()` na versão OpenMP, medindo o tempo de leitura de disco (I/O) separadamente do processamento do algoritmo.
+* **Paralelização OpenMP (`kmeans_omp.c`):**
+  * **Atribuição (`atribuir_clusters`):** paralelizada com `#pragma omp parallel for reduction(+:mudancas) schedule(static)`, dividindo os $N$ pontos uniformemente entre as threads sem condição de corrida no contador de mudanças.
+  * **Atualização (`atualizar_centroides`):** utiliza acumuladores privados por thread (`somas_locais` e `contagens_locais`) dentro de `#pragma omp parallel`, evitando travamentos a cada ponto e realizando apenas uma redução final em `#pragma omp critical` de tamanho $K \times D$.
 
 ---
 
@@ -41,46 +44,63 @@ O projeto utiliza a base real **SUSY** (*Supersymmetry*) do [UCI Machine Learnin
 
 ## Compilação e Execução
 
-### Versão Sequencial (`kmeans_seq.c`)
+Compile ambas as versões com o mesmo nível de otimização (`-O3`) no GCC (Linux/PARCODE ou MSYS2 UCRT64 no Windows) para garantir uma comparação justa de *speedup*.
 
-Compile com otimização `-O3` e padrão C11 (GCC no Linux/PARCODE ou MSYS2 UCRT64 no Windows):
+### 1. Versão Sequencial (`kmeans_seq.c`)
 
 ```bash
 gcc -O3 -std=c11 kmeans_seq.c -o kmeans_seq -lm
 ```
 
-O executável aceita até 4 parâmetros posicionais na linha de comando (todos opcionais):
-
-| Posição | Parâmetro | Padrão | Descrição |
-| :---: | :--- | :---: | :--- |
-| 1 | `caminho_csv` | `SUSY.csv` | Caminho para o arquivo da base SUSY |
-| 2 | `n_pontos` | `100000` | Quantidade de linhas ($N$) a carregar |
-| 3 | `k` | `16` | Quantidade de clusters ($K$) |
-| 4 | `max_iteracoes` | `100` | Limite máximo de iterações |
-
-**Teste rápido de validação:**
+**Exemplos de execução:**
 ```bash
+# Teste rápido
 ./kmeans_seq SUSY.csv 50000 16 100
-```
 
-**Execução de benchmark (carga pesada $\ge$ 10s na versão sequencial):**
-```bash
+# Benchmark com tempo maior de 10s
 ./kmeans_seq SUSY.csv 2000000 32 100
 ```
 
+### 2. Versão Paralela em CPU — OpenMP (`kmeans_omp.c`)
+
+```bash
+gcc -O3 -fopenmp -std=c11 kmeans_omp.c -o kmeans_omp -lm
+```
+
+**Exemplos de execução:**
+```bash
+# Benchmark completo para 1, 2, 4, 8, 16 e 32 threads lendo o CSV apenas uma vez
+./kmeans_omp SUSY.csv 2000000 32 100
+
+# Executa com uma quantidade específica de threads (5° parâmetro)
+./kmeans_omp SUSY.csv 2000000 32 100 8
+```
+
+### Parâmetros de Linha de Comando
+
+| Posição | Parâmetro | Padrão | Aplicável a | Descrição |
+| :---: | :--- | :---: | :---: | :--- |
+| 1 | `caminho_csv` | `SUSY.csv` | Seq / OMP | Caminho para o arquivo da base SUSY |
+| 2 | `n_pontos` | `100000` | Seq / OMP | Quantidade de linhas ($N$) a carregar |
+| 3 | `k` | `16` | Seq / OMP | Quantidade de clusters ($K$) |
+| 4 | `max_iteracoes` | `100` | Seq / OMP | Limite máximo de iterações |
+| 5 | `num_threads` | `0` | Apenas OMP | `0` executa 1..32 threads; valor $> 0$ fixa a contagem |
+
 ---
 
-## Tempos de Execução e Speedup
+## Tempos de Execução, Speedup e Eficiência
 
-Os tempos abaixo referem-se exclusivamente ao processamento do algoritmo K-Means (excluindo I/O de disco), utilizando os mesmos parâmetros de entrada e semente fixa (`42`) em todas as versões.
+* **Configuração do benchmark:** `SUSY.csv` | $N = 2.000.000$ | $D = 18$ | $K = 32$ | `max_iteracoes = 100` | `semente = 42`.
+* **Tempo de leitura de disco (I/O, excluído da tabela):** ~8,09s (Sequencial) / ~8,32s (OpenMP).
+* **Validação de corretude:** a distribuição dos 2.000.000 de pontos e as coordenadas finais de todos os 32 clusters foram **100% idênticas** entre as versões sequencial e OpenMP.
 
-| Versão | Configuração | Tempo (s) | Speedup |
-| :--- | :--- | :---: | :---: |
-| Sequencial | 1 thread (CPU) | — | 1.00x |
-| OpenMP | 1 thread | — | — |
-| OpenMP | 2 threads | — | — |
-| OpenMP | 4 threads | — | — |
-| OpenMP | 8 threads | — | — |
-| OpenMP | 16 threads | — | — |
-| OpenMP | 32 threads | — | — |
-| CUDA | GPU | — | — |
+| Versão | Configuração | Tempo (s) | Speedup (vs. Seq) | Eficiência |
+| :--- | :--- | :---: | :---: | :---: |
+| Sequencial | 1 thread (CPU) | 56.2909 | 1.00x | 100.0% |
+| OpenMP | 1 thread | 54.0670 | 1.04x | 104.1% |
+| OpenMP | 2 threads | 35.7700 | 1.57x | 78.7% |
+| OpenMP | 4 threads | 19.7220 | 2.85x | 71.4% |
+| OpenMP | 8 threads | 10.6940 | 5.26x | 65.8% |
+| OpenMP | 16 threads | 9.2440 | 6.09x | 38.1% |
+| OpenMP | 32 threads | 8.6330 | 6.52x | 20.4% |
+| CUDA | GPU | — | — | — |
