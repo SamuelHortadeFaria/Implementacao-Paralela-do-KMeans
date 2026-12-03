@@ -125,3 +125,9 @@ O CUDA não recebe `num_threads`: usa 256 threads por bloco (constante no códig
 | OpenMP | 32 threads | 8.6330 | 6.52x | 20.4% |
 | CUDA (somente kernels) | Tesla T4, 256 thr/bloco | 2.7502 | 20.47x | — |
 | CUDA (total c/ transposição e cópias) | Tesla T4, 256 thr/bloco | 3.0092 | 18.71x | — |
+
+
+### Alunos
+Gabriela de Assis dos Reis
+Samuel Horta Faria
+Suzane Lemos de Lima
