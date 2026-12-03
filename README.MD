@@ -4,7 +4,7 @@ Implementação do algoritmo de clusterização **K-Means** em linguagem **C**, 
 
 1. **Sequencial (CPU):** linha de base (*baseline*) implementada em `kmeans_seq.c`.
 2. **Paralela em CPU (OpenMP):** paralelização multicore implementada em `kmeans_omp.c`, avaliada com 1, 2, 4, 8, 16 e 32 threads.
-3. **Paralela em GPU (CUDA):** aceleração em placa de vídeo *(em desenvolvimento)*.
+3. **Paralela em GPU (CUDA):** implementada em `implementacaoCuda.cu`.
 
 ---
 
@@ -25,6 +25,14 @@ O ciclo iterativo segue quatro etapas:
 * **Paralelização OpenMP (`kmeans_omp.c`):**
   * **Atribuição (`atribuir_clusters`):** paralelizada com `#pragma omp parallel for reduction(+:mudancas) schedule(static)`, dividindo os $N$ pontos uniformemente entre as threads sem condição de corrida no contador de mudanças.
   * **Atualização (`atualizar_centroides`):** utiliza acumuladores privados por thread (`somas_locais` e `contagens_locais`) dentro de `#pragma omp parallel`, evitando travamentos a cada ponto e realizando apenas uma redução final em `#pragma omp critical` de tamanho $K \times D$.
+
+  * **Paralelização CUDA (`implementacaoCuda.cu`):**
+  * **Transferência única:** os pontos vão para a GPU uma só vez, antes do laço. Por iteração trafegam apenas 4 bytes (contador de mudanças).
+  * **Transposição ($N \times D \rightarrow D \times N$):** garante acesso coalescido à memória global, pois threads vizinhas leem endereços vizinhos.
+  * **Atribuição (`kernel_atribuir_clusters`):** 1 thread por ponto. Os centroides ficam na memória compartilhada (shared) de cada bloco. A contagem de mudanças usa `__syncthreads_count()` e um único `atomicAdd` por bloco.
+  * **Atualização (`kernel_acumular_somas` + `kernel_dividir_centroides`):** redução hierárquica em 3 níveis (thread via grid-stride loop, bloco via atômicos em shared, grid via atômicos globais), o que evita a condição de corrida na soma por cluster. Um segundo kernel divide soma por contagem.
+  * **Partes seriais:** leitura do CSV, inicialização de Forgy, transposição na CPU, laço de iterações (há dependência entre iterações) e teste de convergência.
+  * **Nota numérica:** a ordem das somas com atômicos em ponto flutuante varia, então os centroides podem diferir da sequencial nas últimas casas decimais.
 
 ---
 
@@ -75,17 +83,28 @@ gcc -O3 -fopenmp -std=c11 kmeans_omp.c -o kmeans_omp -lm
 # Executa com uma quantidade específica de threads (5° parâmetro)
 ./kmeans_omp SUSY.csv 2000000 32 100 8
 ```
+### 3. Versão Paralela em GPU — CUDA (`implementacaoCuda.cu`)
+
+```bash
+nvcc -O3 -arch=sm_75 implementacaoCuda.cu -o kmeans_cuda
+./kmeans_cuda SUSY.csv 2000000 32 100
+```
+
+`sm_75` corresponde à Tesla T4. Use `sm_80` para A100 e `sm_86`/`sm_89` para GPUs mais novas.
+
+**No Google Colab:** ative a GPU em *Ambiente de execução*, suba `SUSY.csv.gz` e o `.cu`, descompacte com `!gunzip -k SUSY.csv.gz` e rode os comandos acima com `!` na frente.
 
 ### Parâmetros de Linha de Comando
 
 | Posição | Parâmetro | Padrão | Aplicável a | Descrição |
 | :---: | :--- | :---: | :---: | :--- |
-| 1 | `caminho_csv` | `SUSY.csv` | Seq / OMP | Caminho para o arquivo da base SUSY |
-| 2 | `n_pontos` | `100000` | Seq / OMP | Quantidade de linhas ($N$) a carregar |
-| 3 | `k` | `16` | Seq / OMP | Quantidade de clusters ($K$) |
-| 4 | `max_iteracoes` | `100` | Seq / OMP | Limite máximo de iterações |
+| 1 | `caminho_csv` | `SUSY.csv` | Seq / OMP / CUDA| Caminho para o arquivo da base SUSY |
+| 2 | `n_pontos` | `100000` | Seq / OMP / CUDA | Quantidade de linhas ($N$) a carregar |
+| 3 | `k` | `16` | Seq / OMP / CUDA | Quantidade de clusters ($K$) |
+| 4 | `max_iteracoes` | `100` | Seq / OMP / CUDA| Limite máximo de iterações |
 | 5 | `num_threads` | `0` | Apenas OMP | `0` executa 1..32 threads; valor $> 0$ fixa a contagem |
 
+O CUDA não recebe `num_threads`: usa 256 threads por bloco (constante no código).
 ---
 
 ## Tempos de Execução, Speedup e Eficiência
@@ -93,6 +112,7 @@ gcc -O3 -fopenmp -std=c11 kmeans_omp.c -o kmeans_omp -lm
 * **Configuração do benchmark:** `SUSY.csv` | $N = 2.000.000$ | $D = 18$ | $K = 32$ | `max_iteracoes = 100` | `semente = 42`.
 * **Tempo de leitura de disco (I/O, excluído da tabela):** ~8,09s (Sequencial) / ~8,32s (OpenMP).
 * **Validação de corretude:** a distribuição dos 2.000.000 de pontos e as coordenadas finais de todos os 32 clusters foram **100% idênticas** entre as versões sequencial e OpenMP.
+* **Tempos CUDA:** média de 3 execuções (kernels: 2.7490 / 2.7589 / 2.7427 s; total: 3.0213 / 3.0188 / 2.9876 s). 
 
 | Versão | Configuração | Tempo (s) | Speedup (vs. Seq) | Eficiência |
 | :--- | :--- | :---: | :---: | :---: |
@@ -103,4 +123,5 @@ gcc -O3 -fopenmp -std=c11 kmeans_omp.c -o kmeans_omp -lm
 | OpenMP | 8 threads | 10.6940 | 5.26x | 65.8% |
 | OpenMP | 16 threads | 9.2440 | 6.09x | 38.1% |
 | OpenMP | 32 threads | 8.6330 | 6.52x | 20.4% |
-| CUDA | GPU | — | — | — |
+| CUDA (somente kernels) | Tesla T4, 256 thr/bloco | 2.7502 | 20.47x | — |
+| CUDA (total c/ transposição e cópias) | Tesla T4, 256 thr/bloco | 3.0092 | 18.71x | — |
