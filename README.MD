@@ -128,8 +128,6 @@ O CUDA não recebe `num_threads`: usa 256 threads por bloco (constante no códig
 
 
 ### Alunos
-Gabriela de Assis dos Reis
-
-Samuel Horta Faria
-
-Suzane Lemos de Lima
+* Gabriela de Assis dos Reis
+* Samuel Horta Faria
+* Suzane Lemos de Lima
